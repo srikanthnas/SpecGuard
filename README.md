@@ -12,26 +12,39 @@ SpecGuard reads a natural-language specification (PRD), reads the code that is s
 |---|---|---|
 | 1 | `core/schemas.py`, `core/llm_client.py`, `config.py`: Pydantic models, multi-provider LLM client, deterministic MockLLM | ✅ Done |
 | 2 | `core/spec_graph.py`: Specification Knowledge Graph from MD / TXT / PDF | ✅ Done |
-| 3 | `core/code_graph.py`: Tree-sitter Code AST and call graph | ⏳ Next |
-| 4 | `core/cross_rag.py`: Cross-modal Graph-RAG retrieval vs flat vector baseline | ⏳ |
+| 3 | `core/code_graph.py`: Tree-sitter Code Knowledge Graph (AST symbols, multi-file call graph, reachability) | ✅ Done |
+| 4 | `core/cross_rag.py`: Cross-modal Graph-RAG retrieval vs flat vector baseline | ⏳ Next |
 | 5 | `core/sandbox.py`, `core/agents.py`: LangGraph auditor, patcher, self-healing loop | ⏳ |
 | 6 | `benchmark/`: FinVault sample app and 15-scenario drift benchmark | ⏳ |
 | 7 | `app.py`: Streamlit + PyVis dashboard, final docs | ⏳ |
 
-## What works today (Phases 1-2)
+## What works today (Phases 1-3)
 
-- **Spec parsing** of `.md`, `.txt` and `.pdf` files into a graph of rules, sections, entities and relations.
-- **Constraint extraction** (`>=`, `<=`, `<`, `>`, `==`, `!=`) with units and currencies, including Unicode symbols such as `₹`, `$`, `≤`, `≠`.
-- **Rule relations**: `OVERRIDES`, `DEPENDS_ON`, references, shared-entity links, with override-cycle protection.
-- **Dual-mode LLM layer**: live Groq, Gemini or Ollama, or a deterministic offline `MockLLM` that is used automatically under pytest, so tests run at $0 and are 100% reproducible.
-- **Prompt-injection defences**: heuristic detection, fenced untrusted text, and token truncation.
+**Reading the spec (SpecKG)**
+- Parses `.md`, `.txt` and `.pdf` files into a graph of rules, sections, entities and relations.
+- Extracts constraints (`>=`, `<=`, `<`, `>`, `==`, `!=`) with units and currencies, including Unicode symbols such as `₹`, `$`, `≤`, `≠`.
+- Tracks rule relations (`OVERRIDES`, `DEPENDS_ON`, references, shared entities) with override-cycle protection.
+
+**Reading the code (CodeKG)**
+- Tree-sitter parsing of Python into modules, classes, functions, methods and constants.
+- Multi-file call graph that follows import aliases, relative imports, `self` / `super()` calls, typed local variables, nested scopes, decorators and class inheritance.
+- Scope-aware resolution: a parameter that shadows a function name does not create a false link.
+- Extracts numeric literals and comparisons (the `amount > 50000` details where drift hides).
+- Dead-code detection, so unreachable "compliant" code cannot mask a live, drifted function.
+- Cycle-safe traversal for recursive and mutually recursive calls.
+- Graceful skipping of empty, comment-only, binary and syntax-error files, with the reason recorded.
+- File hashing for stale-index detection, and flagging of docstrings or comments that look like prompt injection.
+
+**LLM layer**
+- Live Groq, Gemini or Ollama, or a deterministic offline `MockLLM` that is used automatically under pytest, so tests run at $0 and are 100% reproducible.
+- Prompt-injection defences: heuristic detection, fenced untrusted text, and token truncation.
 
 ## Setup
 
 Requires Python 3.11+.
 
 ```bash
-git clone https://github.com/<your-username>/SpecGuard.git
+git clone https://github.com/srikanthnas/SpecGuard.git
 cd SpecGuard
 python -m venv .venv
 .venv\Scripts\activate        # Windows
@@ -55,12 +68,14 @@ Live providers are configured through `GROQ_API_KEY`, `GEMINI_API_KEY` and `OLLA
 ## Run the tests
 
 ```bash
-python -m pytest tests/test_spec_graph.py -v
+python -m pytest -q
 ```
 
-Expected: `49 passed`.
+Expected: `78 passed` (49 for Phases 1-2, 29 for Phase 3).
 
-## Quick example
+## Quick examples
+
+Spec side:
 
 ```python
 from core.spec_graph import SpecKGBuilder
@@ -76,6 +91,21 @@ print(kg.stats())
 print("Effective rules:", [r.id for r in kg.effective_rules()])
 ```
 
+Code side:
+
+```python
+from core.code_graph import CodeKGBuilder
+
+kg = CodeKGBuilder().build_from_sources({
+    "wallet.py": "LIMIT = 50000\n\ndef check(a):\n    return a <= LIMIT\n\ndef withdraw(a):\n    return check(a)\n",
+})
+print(kg.stats())
+print(kg.callees("wallet.py::withdraw", hops=2))
+print(kg.get("wallet.py::check").comparisons)
+```
+
+You can also point the builder at a real folder: `CodeKGBuilder().build("path/to/project")`.
+
 ## Project layout
 
 ```
@@ -86,9 +116,15 @@ SpecGuard/
 ├── core/
 │   ├── schemas.py       # Pydantic v2 models
 │   ├── llm_client.py    # Multi-provider LLM + deterministic MockLLM
-│   └── spec_graph.py    # SpecKG builder (MD, TXT, PDF)
+│   ├── spec_graph.py    # SpecKG builder (MD, TXT, PDF)
+│   └── code_graph.py    # CodeKG builder (Tree-sitter)
 └── tests/
-    └── test_spec_graph.py
+    ├── test_spec_graph.py
+    └── test_code_graph.py
 ```
 
 The full architecture diagram and benchmark results will be added in Phase 7.
+
+## License
+
+MIT. See the `LICENSE` file.
