@@ -1,0 +1,1 @@
+"""Synthetic FinVault policy predicates."""
