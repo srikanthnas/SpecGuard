@@ -13,3 +13,7 @@ chroma_db/
 benchmark/results.json
 benchmark/results.md
 .DS_Store
+
+specguard_phase*.zip
+LinkedIn post/
+SpecGuard_Literature_Survey.pdf
