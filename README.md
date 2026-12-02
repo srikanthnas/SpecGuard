@@ -6,7 +6,7 @@ SpecGuard compares natural-language requirements with the Python code that imple
 
 The framework builds knowledge graphs from the specification and source code, retrieves implementation evidence, and audits it for drift. When it finds a discrepancy, SpecGuard can propose a patch, run regression tests in a temporary project copy, and re-audit the patched code before returning a verified diff.
 
-> **Status: Phases 1–6 completed. Phase 7 is next.**
+> **Status: All seven phases are complete.**
 
 ## Roadmap
 
@@ -18,7 +18,7 @@ The framework builds knowledge graphs from the specification and source code, re
 | 4 | Cross-Modal Graph-RAG and flat-vector retrieval baseline | Complete |
 | 5 | LangGraph auditing, patch generation, and sandbox verification | Complete |
 | 6 | FinVault sample application and 15-scenario drift benchmark | Complete |
-| 7 | Streamlit dashboard and interactive graph visualisation | Planned |
+| 7 | Streamlit dashboard, PyVis graphs, and end-to-end verification | Complete |
 
 ## How It Works
 
@@ -30,6 +30,25 @@ The framework builds knowledge graphs from the specification and source code, re
 6. **Re-audit the candidate.** Return a verified diff after pytest and a fresh audit confirm compliance. If verification fails, use the feedback for the next attempt. If compliance remains unresolved, return `MANUAL_REVIEW_REQUIRED`.
 
 The sandbox runs Python with the current user's operating-system permissions. Use it with trusted repositories and candidate patches.
+
+## Architecture
+
+```mermaid
+flowchart TD
+    Spec["Specification"] --> SpecKG["Specification graph"]
+    Source["Python project"] --> CodeKG["Code graph"]
+    SpecKG --> Retrieve["Cross-Modal Graph-RAG"]
+    CodeKG --> Retrieve
+    Retrieve --> Audit["Audit rules"]
+    Audit -->|Drift found| Patch["Propose patch"]
+    Patch --> Tests["Run pytest in temporary copy"]
+    Tests -->|Pass| Reaudit["Re-audit patched code"]
+    Tests -->|Fail| Retry{"Attempts remaining?"}
+    Reaudit -->|Compliant| Verified["Verified diff"]
+    Reaudit -->|Unresolved| Retry
+    Retry -->|Yes| Patch
+    Retry -->|No| Review["Manual review"]
+```
 
 ## Phase 6 — FinVault Benchmark
 
@@ -108,6 +127,7 @@ The command runs all 15 scenarios and refreshes `benchmark/results.md` and `benc
 
 ```text
 SpecGuard/
+├── app.py
 ├── config.py
 ├── requirements.txt
 ├── .env.example
@@ -142,9 +162,33 @@ SpecGuard/
             └── test_finvault.py
 ```
 
-## Phase 7 — Interactive Dashboard
+## Phase 7 - Interactive Dashboard
 
-The planned Streamlit dashboard will use PyVis to visualise the specification and code graphs and display drift findings, proposed patches, verification attempts, and benchmark results.
+Launch the dashboard from the project root after installing the dependencies.
+
+```powershell
+python -m streamlit run app.py --server.address 127.0.0.1
+```
+
+Choose **FinVault demo** and select a scenario for a complete offline run.
+For your own code, select **Local Python project**, enter a directory on the
+machine running Streamlit, and upload its Markdown, text, or PDF specification.
+
+| Tab | What you can do |
+|---|---|
+| Project Input | Choose a FinVault scenario or load a local project. Enable pytest verification when you trust the project and candidate code. |
+| Knowledge Graphs | Explore interactive specification and Python code graphs and inspect rule-to-code evidence. |
+| Drift & Remediation | Review findings, drift scores, and verification attempts. Download a diff after the workflow verifies it. |
+| Benchmark | Compare flat-vector and graph-based retrieval metrics and inspect all 15 FinVault outcomes. |
+
+The sandbox verifies candidates in a temporary copy. Python code runs with
+the current user's OS permissions. The dashboard defaults to the deterministic
+offline model. A configured live provider may receive retrieved evidence when
+offline mode is disabled.
+
+```powershell
+python -m pytest tests/test_edge_cases.py tests/test_hidden_cases.py tests/test_autonomous_extra.py tests/test_e2e_pipeline.py -v
+```
 
 ## License
 
