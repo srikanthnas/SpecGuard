@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from html import escape
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -22,7 +21,7 @@ from core.spec_graph import SpecKGBuilder
 
 BENCHMARK_REPORT = SAMPLE_APP.parent / "results.json"
 GRAPH_NODE_LIMIT = 150
-TABS = ("Project Input", "Knowledge Graphs", "Drift & Remediation", "Benchmark")
+TABS = ("Project Input", "Knowledge Graphs", "Drift & Remediation", "Compare with requirements", "Benchmark")
 COLORS = {
     "rule": "#4bbba5", "overridden": "#9ba8b8", "module": "#98a6be",
     "class": "#ac8de8", "function": "#5a9eee", "method": "#5a9eee",
@@ -30,26 +29,38 @@ COLORS = {
 }
 
 
-def graph_html(nodes: list[dict], edges: list[dict]) -> str:
+def graph_html(
+    nodes: list[dict], edges: list[dict], highlighted: set[str] | None = None,
+) -> str:
     """Render an interactive network from structured graph data."""
     network = Network(height="500px", width="100%", directed=True,
                       bgcolor="#111c2d", font_color="#e4ebf6", cdn_resources="in_line")
     ids = set()
-    for node in nodes[:GRAPH_NODE_LIMIT]:
+    highlighted = highlighted or set()
+    visible_nodes = sorted(nodes, key=lambda node: node["id"] not in highlighted)
+    for node in visible_nodes[:GRAPH_NODE_LIMIT]:
         ids.add(node["id"])
         network.add_node(
-            node["id"], label=node["label"], title=escape(node["detail"]),
-            color=COLORS[node["group"]], shape="dot",
+            node["id"], label=node["label"], title=node["detail"],
+            color="#f5a623" if node["id"] in highlighted else COLORS[node["group"]], shape="dot",
         )
     for edge in edges:
         if edge["source"] in ids and edge["target"] in ids:
-            network.add_edge(edge["source"], edge["target"], title=escape(edge["relation"]))
+            emphasized = edge["source"] in highlighted and edge["target"] in highlighted
+            network.add_edge(
+                edge["source"], edge["target"], title=edge["relation"],
+                **({"color": "#f5a623", "width": 3} if emphasized else {}),
+            )
     network.set_options(json.dumps({
         "edges": {"arrows": "to", "color": "#65758e", "smooth": False},
         "interaction": {"hover": True, "navigationButtons": True},
         "physics": {"stabilization": {"iterations": 130}},
     }))
-    return network.generate_html()
+    # PyVis uses a separate popup for titles containing 'href'.
+    return network.generate_html().replace(
+        "popup.innerHTML = nodeData[0].title;",
+        "popup.textContent = nodeData[0].title;",
+    )
 
 
 def analyze_project(
@@ -92,7 +103,8 @@ def analyze_project(
             "symbols": [
                 {"id": symbol.id, "label": symbol.qualname,
                  "detail": f"{symbol.file}:{symbol.start_line}-{symbol.end_line}",
-                 "group": symbol.kind.value if symbol.reachable else "unreachable"}
+                 "group": symbol.kind.value if symbol.reachable else "unreachable",
+                 "source": symbol.source}
                 for symbol in code.symbols
             ],
             "code_edges": [edge.model_dump(mode="json") for edge in code.edges],
@@ -164,25 +176,80 @@ def _project_input() -> None:
         symbols.metric("Python symbols", snapshot["symbol_count"])
 
 
+def _rule_code_evidence(code_symbols: list[dict], finding_ids: set[str], aligned_ids: set[str]) -> None:
+    symbols = {item["id"]: item for item in code_symbols}
+    drift_evidence = [symbols[key] for key in sorted(finding_ids & symbols.keys())]
+    candidates = [
+        symbols[key] for key in sorted((aligned_ids - finding_ids) & symbols.keys())
+    ]
+
+    if drift_evidence:
+        st.caption("Drift evidence")
+        for symbol in drift_evidence:
+            st.markdown(f"**{symbol['label']}**")
+            st.caption(symbol["detail"])
+            st.code(symbol.get("source") or symbol["detail"], language="python")
+
+    if candidates:
+        label = "Additional candidates" if finding_ids else "Retrieved code candidates"
+        with st.expander(f"{label} ({len(candidates)})", expanded=False):
+            for symbol in candidates:
+                st.markdown(f"**{symbol['label']}**")
+                st.caption(symbol["detail"])
+                st.code(symbol.get("source") or symbol["detail"], language="python")
+
+    if not drift_evidence and not candidates:
+        st.info("No implementation evidence was retrieved for this rule.")
+
+
 def _knowledge_graphs(snapshot: dict) -> None:
+    report = snapshot["report"]
+    rules = {rule["id"]: rule for rule in snapshot["rules"]}
+    findings = report["findings"]
+    default_rule = next((item["rule_id"] for item in findings), next(iter(rules)))
+    rule_id = st.selectbox("Inspect rule", list(rules), index=list(rules).index(default_rule))
+    rule = rules[rule_id]
+    rule_findings = [item for item in findings if item["rule_id"] == rule_id]
+    alignments = [item for item in snapshot["alignments"] if item["Rule"] == rule_id]
+    finding_ids = {symbol_id for item in rule_findings for symbol_id in item["symbol_ids"]}
+    aligned_ids = {item["Symbol"] for item in alignments}
+
     selected = st.radio("Graph", ("Specification", "Python code"), horizontal=True)
-    nodes, edges = (
-        (snapshot["rules"], snapshot["spec_edges"]) if selected == "Specification"
-        else (snapshot["symbols"], snapshot["code_edges"])
-    )
-    if len(nodes) > GRAPH_NODE_LIMIT:
-        st.caption(f"Showing {GRAPH_NODE_LIMIT} of {len(nodes)} nodes.")
-    document = graph_html(nodes, edges)
-    if hasattr(st, "iframe"):
-        st.iframe(document, height=520)
+    if selected == "Specification":
+        nodes, edges, highlighted = snapshot["rules"], snapshot["spec_edges"], {rule_id}
     else:
-        from streamlit.components.v1 import html
-        html(document, height=520)
-    st.subheader("Requirement-to-code evidence")
-    if snapshot["alignments"]:
-        st.dataframe(snapshot["alignments"], hide_index=True)
-    else:
-        st.info("No rule-to-code alignments were found.")
+        nodes, edges, highlighted = snapshot["symbols"], snapshot["code_edges"], finding_ids
+
+    graph, details = st.columns([3, 2])
+    with details:
+        st.subheader(rule_id)
+        st.caption("Specification")
+        st.text(rule["detail"])
+        if rule_findings:
+            st.warning("Drift detected")
+            for finding in rule_findings:
+                st.text(f"Expected: {finding['expected']}\nFound: {finding['actual']}")
+                st.text(finding["explanation"])
+        elif rule["group"] == "overridden":
+            st.info("This rule is overridden.")
+        elif report["rules_skipped"] == 0 and report["rules_checked"] > 0:
+            st.success("Requirement met in this audit")
+        else:
+            st.info("No drift reported for this rule. Some rules could not be verified.")
+        _rule_code_evidence(snapshot["symbols"], finding_ids, aligned_ids)
+
+    with graph:
+        if len(nodes) > GRAPH_NODE_LIMIT:
+            st.caption(f"Showing {GRAPH_NODE_LIMIT} of {len(nodes)} nodes.")
+        document = graph_html(nodes, edges, highlighted)
+        if hasattr(st, "iframe"):
+            st.iframe(document, height=520)
+        else:
+            from streamlit.components.v1 import html
+            html(document, height=520)
+    if alignments:
+        with st.expander("Retrieval scores and match details", expanded=False):
+            st.dataframe(alignments, hide_index=True)
 
 
 def _remediation(snapshot: dict) -> None:
@@ -225,6 +292,80 @@ def _remediation(snapshot: dict) -> None:
         st.download_button("Download verified diff", outcome["final_diff"], "specguard.patch", "text/plain")
 
 
+def _scenario_comparison() -> None:
+    scenarios = {scenario.id: scenario.description for scenario in SCENARIOS}
+    scenario_ids = list(scenarios)
+    scenario_id = st.selectbox(
+        "FinVault scenario",
+        scenario_ids,
+        index=scenario_ids.index("FV-04"),
+        format_func=lambda key: f"{key} - {scenarios[key]}",
+        key="requirements_scenario",
+    )
+
+    if st.button("Compare with requirements"):
+        st.session_state.pop("requirement_comparison", None)
+        try:
+            with st.spinner("Analysing the selected scenario in offline mode."):
+                with _inputs("FinVault demo", scenario_id, "", None) as (root, specification):
+                    result = analyze_project(root, specification, offline=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            st.error(str(exc))
+            return
+        st.session_state["requirement_comparison"] = (scenario_id, result)
+
+    saved = st.session_state.get("requirement_comparison")
+    if saved is None or saved[0] != scenario_id:
+        return
+
+    result = saved[1]
+    report = result["report"]
+    rules = {item["id"]: item for item in result["rules"]}
+    rule_ids = list(rules)
+    default_rule = next(
+        (finding["rule_id"] for finding in report["findings"] if finding["rule_id"] in rules),
+        rule_ids[0],
+    )
+    rule_id = st.selectbox(
+        "Rule to inspect",
+        rule_ids,
+        index=rule_ids.index(default_rule),
+        key=f"requirements_rule_{scenario_id}",
+    )
+    rule = rules[rule_id]
+    findings = [item for item in report["findings"] if item["rule_id"] == rule_id]
+
+    requirement, implementation = st.columns(2)
+    with requirement:
+        st.subheader("Written requirement")
+        st.caption(rule_id)
+        st.text(rule["detail"])
+        for finding in findings:
+            st.text(f"Expected: {finding['expected']}")
+
+    with implementation:
+        st.subheader(f"{scenario_id} implementation")
+        if findings:
+            st.warning("Drift detected")
+            for finding in findings:
+                st.text(f"Found: {finding['actual']}")
+                st.text(finding["explanation"])
+        elif rule["group"] == "overridden":
+            st.info("This requirement is overridden.")
+        elif report["rules_checked"] > 0 and report["rules_skipped"] == 0:
+            st.success("Requirement met in this audit")
+        else:
+            st.info("No finding for this rule. The audit did not verify every rule.")
+
+        finding_ids = {
+            symbol_id for finding in findings for symbol_id in finding["symbol_ids"]
+        }
+        aligned_ids = {
+            item["Symbol"] for item in result["alignments"] if item["Rule"] == rule_id
+        }
+        _rule_code_evidence(result["symbols"], finding_ids, aligned_ids)
+
+
 def _benchmark() -> None:
     try:
         report = json.loads(BENCHMARK_REPORT.read_text(encoding="utf-8"))
@@ -249,7 +390,7 @@ def main() -> None:
     st.set_page_config(page_title="SpecGuard", page_icon=":material/fact_check:", layout="wide")
     st.title("SpecGuard")
     st.caption("Audit Python code against its specification and verify candidate fixes.")
-    inputs, graphs, remediation, benchmark = st.tabs(TABS)
+    inputs, graphs, remediation, comparison, benchmark = st.tabs(TABS)
     with inputs:
         _project_input()
     snapshot = st.session_state.get("analysis")
@@ -263,6 +404,8 @@ def main() -> None:
             st.info("Analyse a project to view its drift report.")
         else:
             _remediation(snapshot)
+    with comparison:
+        _scenario_comparison()
     with benchmark:
         _benchmark()
 
