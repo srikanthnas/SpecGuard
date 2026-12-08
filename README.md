@@ -4,6 +4,8 @@
 
 SpecGuard compares natural-language requirements with the Python code that implements them. For example, it can flag a daily withdrawal limit of ₹75,000 in code when the specification allows only ₹50,000.
 
+[Live Demo](https://specguard.streamlit.app/) · [Hosted demo source branch](https://github.com/srikanthnas/SpecGuard/tree/streamlit-demo) · [FinVault benchmark results](benchmark/results.md)
+
 The framework builds knowledge graphs from the specification and source code, retrieves implementation evidence, and audits it for drift. When it finds a discrepancy, SpecGuard can propose a patch, run regression tests in a temporary project copy, and re-audit the patched code before returning a verified diff.
 
 > **Status: All seven phases are complete.**
@@ -66,7 +68,7 @@ The benchmark compares `FlatVectorRAGBaseline` with SpecGuard's graph-based retr
 | Regression pass rate on drifted scenarios | 100% | 100% |
 | Compliant controls correctly classified | 1/1 | 1/1 |
 
-Both methods achieved the same detection and repair results on this synthetic benchmark. See [benchmark/results.md](benchmark/results.md) for the full comparison and [benchmark/results.json](benchmark/results.json) for scenario-level metrics.
+Both methods achieved the same detection and repair results on this synthetic benchmark using deterministic mock auditing and patching. Their rule-level totals were 15 true positives, zero false positives, and zero false negatives. All 15 scenarios were correctly classified, including the compliant control. These results describe FinVault under the tested setup. See [benchmark/results.md](benchmark/results.md) for the full comparison and [benchmark/results.json](benchmark/results.json) for scenario-level metrics.
 
 ## Setup
 
@@ -162,33 +164,45 @@ SpecGuard/
             └── test_finvault.py
 ```
 
-## Phase 7 - Interactive Dashboard
+## Interactive dashboard
 
-Launch the dashboard from the project root after installing the dependencies.
+Launch Streamlit from the project root after installing the dependencies.
 
 ```powershell
 python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
-Choose **FinVault demo** and select a scenario for a complete offline run.
-For your own code, select **Local Python project**, enter a directory on the
-machine running Streamlit, and upload its Markdown, text, or PDF specification.
+The hosted Streamlit deployment uses the `streamlit-demo` branch. To run the same upload-enabled dashboard locally, use that branch. The `main` dashboard accepts a local Python project directory and a separate specification upload.
+
+### Try FinVault
+
+1. Under **Project Input**, choose **FinVault demo**.
+2. Select **FV-04** and click **Analyse project**. The specification expects a withdrawal limit of 50,000, while the scenario uses 75,000.
+3. Open **Drift & Remediation** to inspect RULE-004. Enable pytest verification before analysing if you want to see the proposed repair and verification outcome.
+4. Try **FV-15** to see a compliant control.
+
+### Analyse your own Python project
+
+1. Create a ZIP containing your Python project. Leave virtual environments and generated files out of the archive.
+2. Select **Upload Python project ZIP** and attach the archive.
+3. Upload the specification separately as Markdown, plain text, or PDF.
+4. Select **Analyse project**, then review **Knowledge Graphs** and **Drift & Remediation**.
+
+Upload limits are 10 MB for the ZIP and 5 MB for the specification. The archive can contain up to 2,000 entries, with up to 500 extracted Python files and 5 MB of extracted Python source. The hosted dashboard uses deterministic offline analysis and requires no API key. Uploaded Python is read as source. Pytest-based patch verification on the hosted dashboard is available for the bundled FinVault scenarios.
 
 | Tab | What you can do |
 |---|---|
-| Project Input | Choose a FinVault scenario or load a local project. Enable pytest verification when you trust the project and candidate code. |
-| Knowledge Graphs | Explore interactive specification and Python code graphs and inspect rule-to-code evidence. |
-| Drift & Remediation | Review findings, drift scores, and verification attempts. Download a diff after the workflow verifies it. |
-| Benchmark | Compare flat-vector and graph-based retrieval metrics and inspect all 15 FinVault outcomes. |
+| Project Input | Choose a FinVault scenario or upload a Python ZIP and a specification on `streamlit-demo`. |
+| Knowledge Graphs | Inspect the specification and Python code graphs. Highlight audit-cited code and expand other retrieval candidates and match details as needed. |
+| Drift & Remediation | Review expected and observed behaviour, drift findings, and checked and skipped rules. Download the verified diff when demo verification succeeds. |
+| Compare with requirements | Compare a written requirement with the selected FinVault scenario's implementation and audit result. |
+| Benchmark | Browse saved metrics and outcomes for all 15 FinVault scenarios. |
 
-The sandbox verifies candidates in a temporary copy. Python code runs with
-the current user's OS permissions. The dashboard defaults to the deterministic
-offline model. A configured live provider may receive retrieved evidence when
-offline mode is disabled.
+The Knowledge Graph **Score** ranks retrieval candidates by relevance. The **Drift score** is 100 times the drifted rule weight divided by the total checked rule weight, rounded to two decimals. Rules with insufficient evidence and no finding are skipped. Read that score alongside the checked and skipped counts.
 
-```powershell
-python -m pytest tests/test_edge_cases.py tests/test_hidden_cases.py tests/test_autonomous_extra.py tests/test_e2e_pipeline.py -v
-```
+## Deploy your own copy
+
+In Streamlit Community Cloud, choose the repository and select `streamlit-demo` as the branch and `app.py` as the entry point. The hosted dashboard uses the offline model, so the Secrets field can be left blank. Keep `benchmark/sample_app/` for the bundled demos and `benchmark/results.json` for the Benchmark tab.
 
 ## License
 
