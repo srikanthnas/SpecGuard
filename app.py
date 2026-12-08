@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any
+from zipfile import BadZipFile, ZipFile
 
 import pandas as pd
 from pyvis.network import Network
@@ -120,8 +121,54 @@ def analyze_project(
         aligner.close()
 
 
+def _extract_python_project(upload: Any, root: Path) -> Path:
+    """Copy bounded Python source files from an uploaded archive."""
+    if upload.size > 10 * 1024 * 1024:
+        raise ValueError("Upload a project ZIP of 10 MB or less.")
+    try:
+        with ZipFile(upload) as archive:
+            entries = archive.infolist()
+            if len(entries) > 2000:
+                raise ValueError("The project ZIP exceeds 2,000 entries.")
+            files = {}
+            total = 0
+            for entry in entries:
+                path = PurePosixPath(entry.filename.replace(chr(92), "/"))
+                if (path.is_absolute() or ".." in path.parts
+                        or any(":" in part for part in path.parts)):
+                    raise ValueError("The project ZIP contains an invalid path.")
+                if entry.is_dir() or path.suffix.lower() != ".py":
+                    continue
+                if any(part.startswith(".") or part in {"venv", "__pycache__", "__MACOSX"}
+                       for part in path.parts[:-1]):
+                    continue
+                if path.as_posix().casefold() in files:
+                    raise ValueError("The project ZIP contains duplicate Python paths.")
+                total += entry.file_size
+                if total > 5 * 1024 * 1024 or len(files) >= 500:
+                    raise ValueError("The project ZIP exceeds 500 Python files or 5 MB of Python source.")
+                files[path.as_posix().casefold()] = (path, entry)
+            if not files:
+                raise ValueError("The project ZIP contains no Python source files.")
+            paths = [path for path, _ in files.values()]
+            wrapper = paths[0].parts[0]
+            strip_wrapper = (
+                all(len(path.parts) > 1 and path.parts[0] == wrapper for path in paths)
+                and PurePosixPath(wrapper, "__init__.py") not in paths
+            )
+            for path, entry in files.values():
+                target = root.joinpath(*(path.parts[1:] if strip_wrapper else path.parts))
+                if not target.resolve().is_relative_to(root.resolve()):
+                    raise ValueError("The project ZIP contains an invalid path.")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(archive.read(entry))
+    except (BadZipFile, NotImplementedError, RuntimeError) as exc:
+        raise ValueError("Upload a readable, unencrypted project ZIP.") from exc
+    return root
+
+
 @contextmanager
-def _inputs(source: str, scenario_id: str, project_path: str, upload: Any):
+def _inputs(source: str, scenario_id: str, upload: Any, project_zip: Any = None):
     with TemporaryDirectory(prefix="specguard-dashboard-") as temp:
         folder = Path(temp)
         if source == "FinVault demo":
@@ -129,19 +176,21 @@ def _inputs(source: str, scenario_id: str, project_path: str, upload: Any):
             root = inject(scenario, folder / "sample_app")
             yield root, root / "PRD_SPECIFICATION.md"
             return
-        if not project_path.strip() or upload is None:
-            raise ValueError("Enter a local project directory and upload its specification.")
+        if project_zip is None or upload is None:
+            raise ValueError("Upload both a Python project ZIP and its specification.")
+        if upload.size > 5 * 1024 * 1024:
+            raise ValueError("Upload a specification of 5 MB or less.")
         suffix = Path(upload.name).suffix.lower()
         if suffix not in {".md", ".txt", ".pdf"}:
             raise ValueError("Upload a Markdown, text, or PDF specification.")
         specification = folder / ("specification" + suffix)
         specification.write_bytes(upload.getvalue())
-        yield Path(project_path.strip()).expanduser(), specification
+        yield _extract_python_project(project_zip, folder / "uploaded_project"), specification
 
 
 def _project_input() -> None:
-    source = st.radio("Source", ("FinVault demo", "Local Python project"), horizontal=True)
-    scenario_id, project_path, upload = "FV-04", "", None
+    source = st.radio("Source", ("FinVault demo", "Upload Python project ZIP"), horizontal=True)
+    scenario_id, project_zip, upload = "FV-04", None, None
     if source == "FinVault demo":
         labels = {item.id: item.description for item in SCENARIOS}
         scenario_id = st.selectbox(
@@ -149,22 +198,20 @@ def _project_input() -> None:
             format_func=lambda value: f"{value} · {labels[value]}",
         )
     else:
-        project_path = st.text_input("Python project directory", placeholder=r"C:\Projects\my_project")
+        project_zip = st.file_uploader("Python project ZIP", type=["zip"])
         upload = st.file_uploader("Specification", type=["md", "txt", "pdf"])
+        st.caption("Uploaded projects are analysed without executing their code.")
 
-    verify = st.checkbox(
-        "Run patch verification with pytest", value=source == "FinVault demo",
-        key=f"verify_{source}",
-        help="Verification executes Python in a temporary copy with your OS permissions. Use trusted projects and code.",
+    verify = source == "FinVault demo" and st.checkbox(
+        "Run patch verification with pytest", value=True,
     )
-    offline = st.checkbox("Use deterministic offline model", value=True)
     if st.button("Analyse project", type="primary"):
         st.session_state.pop("analysis", None)
         try:
             with st.spinner("Building graphs and auditing specification rules…"):
-                with _inputs(source, scenario_id, project_path, upload) as (root, specification):
+                with _inputs(source, scenario_id, upload, project_zip) as (root, specification):
                     st.session_state["analysis"] = analyze_project(
-                        root, specification, verify_patches=verify, offline=offline,
+                        root, specification, verify_patches=verify, offline=True,
                     )
         except (OSError, ValueError, RuntimeError) as exc:
             st.error(str(exc))
@@ -307,7 +354,7 @@ def _scenario_comparison() -> None:
         st.session_state.pop("requirement_comparison", None)
         try:
             with st.spinner("Analysing the selected scenario in offline mode."):
-                with _inputs("FinVault demo", scenario_id, "", None) as (root, specification):
+                with _inputs("FinVault demo", scenario_id, None) as (root, specification):
                     result = analyze_project(root, specification, offline=True)
         except (OSError, ValueError, RuntimeError) as exc:
             st.error(str(exc))
